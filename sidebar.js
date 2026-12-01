@@ -1375,8 +1375,12 @@ function isInvalidFolderDrop(draggingElement, container, targetContainer) {
 }
 
 // Variables for folder auto-open functionality
+const FOLDER_DRAG_OPEN_DELAY_MS = 2000;
 let folderOpenTimer = null;
 let currentHoveredFolder = null;
+// Folders a drag opened by hovering. Each closes again when the drag ends, unless the drop went into it.
+const dragOpenedFolders = new Set();
+let folderDropPending = false;
 
 function setFolderCollapsed(folderElement, collapsed, persist = true) {
     folderElement.classList.toggle('collapsed', collapsed);
@@ -1389,7 +1393,7 @@ function setFolderCollapsed(folderElement, collapsed, persist = true) {
     }
 }
 
-// Drag auto-open and child creation use the same durable state as manual toggles.
+// Dropping into a folder and creating a child use the same durable state as manual toggles.
 function openFolder(folderElement) {
     if (folderElement.classList.contains('collapsed')) setFolderCollapsed(folderElement, false);
 }
@@ -1401,12 +1405,34 @@ function startFolderOpenTimer(folderElement) {
     currentHoveredFolder = folderElement;
     folderOpenTimer = setTimeout(() => {
         if (currentHoveredFolder === folderElement && folderElement.classList.contains('collapsed')) {
-            openFolder(folderElement);
+            setFolderCollapsed(folderElement, false, false);
+            dragOpenedFolders.add(folderElement);
         }
         folderOpenTimer = null;
         currentHoveredFolder = null;
-    }, 250); // 750ms delay like macOS Finder
+    }, FOLDER_DRAG_OPEN_DELAY_MS);
 }
+
+// Saves a drag-opened folder as open once something is dropped into it or a folder inside it.
+function keepDragOpenedFolders(dropFolder) {
+    for (const folder of dragOpenedFolders) {
+        if (!dropFolder || !folder.contains(dropFolder)) continue;
+        dragOpenedFolders.delete(folder);
+        saveFolderCollapsed(folder.dataset.bookmarkId, false)
+            .catch(error => Logger.error('Could not save folder state', error));
+    }
+}
+
+function closeDragOpenedFolders() {
+    clearFolderOpenTimer();
+    for (const folder of dragOpenedFolders) {
+        if (folder.isConnected) setFolderCollapsed(folder, true, false);
+    }
+    dragOpenedFolders.clear();
+}
+
+// A drop closes them itself once it has placed the items, since closing first would shift the rows under it.
+document.addEventListener('dragend', () => { if (!folderDropPending) closeDragOpenedFolders(); }, true);
 
 // Helper function to clear the folder auto-open timer
 function clearFolderOpenTimer() {
@@ -2644,6 +2670,8 @@ async function setupDragAndDrop(pinnedContainer, tempContainer) {
 
             const draggingElement = document.querySelector('.dragging');
             if (draggingElement) {
+                keepDragOpenedFolders(getDropTargetFolderContent(e.target, draggingElement)?.closest('.folder'));
+                folderDropPending = true;
                 pendingMutationCount++;
                 const removedFavorites = [];
                 try {
@@ -2723,6 +2751,8 @@ async function setupDragAndDrop(pinnedContainer, tempContainer) {
                     await refreshActiveSpaceUI({ force: true });
                     alert(error.message);
                 } finally {
+                    folderDropPending = false;
+                    closeDragOpenedFolders();
                     offerFavoritesUndo(removedFavorites);
                     pendingMutationCount--;
                     refreshCoordinator.schedule();
